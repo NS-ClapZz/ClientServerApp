@@ -7,30 +7,40 @@
  * файлами и обработки текстовых файлов на сервере.
  */
 
+#define _CRT_SECURE_NO_WARNINGS
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
 #include <direct.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include <fcntl.h>
+#include <locale.h>
+#include <io.h>
 
 #pragma comment(lib, "ws2_32.lib")
 
 #define BUF_SIZE 4096
 #define SERVER_PORT 9090
 #define CLIENT_FILES "client_files"
+#define MAILSLOT_NAME "\\\\.\\mailslot\\chat_broadcast"
 
 /* Глобальные переменные */
 static SOCKET server_sock;
 static volatile int running = 1;
-static volatile int operation_lock = 0; // Блокировка при файловых операциях
+static volatile int operation_lock = 0;
+static int my_id = -1;
 
 /* Прототипы функций */
 DWORD WINAPI receiver_thread(LPVOID arg);
+DWORD WINAPI mailslot_thread(LPVOID arg);
 void show_help(void);
 void do_upload(const char *filename);
 void do_download(const char *filename);
+void do_broadcast(const char *text);
 
 /* ============================================================ */
 
@@ -43,6 +53,11 @@ int main(void) {
   // Установка кодировки консоли
   SetConsoleOutputCP(65001);
   SetConsoleCP(65001);
+#if defined(__MINGW32__) || defined(__MINGW64__)
+  setvbuf(stdout, NULL, _IOFBF, 256);
+  _setmode(_fileno(stdout), _O_BINARY);
+  setlocale(LC_ALL, ".UTF-8");
+#endif
 
   // Инициализация Winsock
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -100,10 +115,17 @@ int main(void) {
   // Запуск потока для приёма входящих сообщений от сервера
   HANDLE recv_thread = CreateThread(NULL, 0, receiver_thread, NULL, 0, NULL);
   if (!recv_thread) {
-    printf("[ОШИБКА] Не удалось создать поток приёма.\n");
+    printf("[ОШИБКА] Не удалось создать поток приёма (код: %lu).\n", GetLastError());
     closesocket(server_sock);
     WSACleanup();
     return 1;
+  }
+
+  HANDLE ms_thread = CreateThread(NULL, 0, mailslot_thread, NULL, 0, NULL);
+  if (!ms_thread) {
+    printf("[ОШИБКА] Не удалось запустить поток Mailslot (код: %lu).\n", GetLastError());
+  } else {
+    CloseHandle(ms_thread);
   }
 
   // Пауза для получения приветственного сообщения от сервера
@@ -149,6 +171,11 @@ int main(void) {
     // Обработка скачивания файла с сервера
     if (strncmp(input, "/download ", 10) == 0) {
       do_download(input + 10);
+      continue;
+    }
+
+    if (strncmp(input, "/broadcast ", 11) == 0) {
+      do_broadcast(input + 11);
       continue;
     }
 
@@ -201,6 +228,16 @@ DWORD WINAPI receiver_thread(LPVOID arg) {
       }
       buf[n] = '\0';
       printf("%s", buf);
+
+      if (my_id == -1) {
+          char *p = strstr(buf, "Вы - клиент #");
+          if (p) {
+              char *hash = strchr(p, '#');
+              if (hash) {
+                  sscanf(hash + 1, "%d", &my_id);
+              }
+          }
+      }
     }
   }
 
@@ -380,4 +417,51 @@ void do_download(const char *filename) {
          filesize);
 
   operation_lock = 0;
+}
+
+DWORD WINAPI mailslot_thread(LPVOID arg) {
+    HANDLE hMailslot = CreateMailslotA(MAILSLOT_NAME, 0, MAILSLOT_WAIT_FOREVER, NULL);
+    if (hMailslot == INVALID_HANDLE_VALUE) {
+        printf("[ОШИБКА] Не удалось создать Mailslot (код: %lu).\n", GetLastError());
+        return 1;
+    }
+
+    char buf[BUF_SIZE];
+    DWORD bytesRead;
+
+    while (running) {
+        if (ReadFile(hMailslot, buf, sizeof(buf) - 1, &bytesRead, NULL)) {
+            buf[bytesRead] = '\0';
+            printf("\n%s\n", buf);
+        }
+    }
+
+    CloseHandle(hMailslot);
+    return 0;
+}
+
+void do_broadcast(const char *text) {
+    if (my_id == -1) {
+        printf("[!] Ошибка: ID клиента еще не получен от сервера.\n");
+        return;
+    }
+
+    HANDLE hFile = CreateFileA(MAILSLOT_NAME, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        printf("[!] Не удалось отправить сообщение. Код ошибки: %lu\n", GetLastError());
+        return;
+    }
+
+    char message[BUF_SIZE];
+    sprintf(message, "[BROADCAST] Клиент #%d: %s", my_id, text);
+
+    DWORD bytesWritten;
+    if (!WriteFile(hFile, message, (DWORD)strlen(message), &bytesWritten, NULL)) {
+        printf("[!] Ошибка записи в Mailslot. Код: %lu\n", GetLastError());
+    } else {
+        printf("[SYS] Сообщение отправлена через Mailslot (%lu байт).\n", bytesWritten);
+    }
+
+    CloseHandle(hFile);
 }

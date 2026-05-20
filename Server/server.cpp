@@ -7,6 +7,9 @@
  * в локальной сети. Поддерживает работу с несколькими клиентами.
  */
 
+#define _CRT_SECURE_NO_WARNINGS
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +19,9 @@
 #include <direct.h>
 #include <time.h>
 #include <ctype.h>
+#include <fcntl.h>
+#include <locale.h>
+#include <io.h>
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -50,7 +56,6 @@ void handle_upload(ClientInfo *cl, char *args);
 void handle_download(ClientInfo *cl, char *args);
 void handle_process(ClientInfo *cl, char *args);
 void handle_history(ClientInfo *cl);
-void handle_broadcast(ClientInfo *cl, char *args);
 void handle_list(ClientInfo *cl);
 char *get_timestamp(void);
 
@@ -66,6 +71,11 @@ int main(void)
     // Установка кодировки консоли для корректного отображения русского текста
     SetConsoleOutputCP(65001);
     SetConsoleCP(65001);
+#if defined(__MINGW32__) || defined(__MINGW64__)
+    setvbuf(stdout, NULL, _IOFBF, 256);
+    _setmode(_fileno(stdout), _O_BINARY);
+    setlocale(LC_ALL, ".UTF-8");
+#endif
 
     // Инициализация библиотеки Winsock
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -496,34 +506,6 @@ void handle_history(ClientInfo *cl)
     fclose(fp);
 }
 
-/* Обработка команды /broadcast - массовая рассылка всем клиентам */
-void handle_broadcast(ClientInfo *cl, char *args)
-{
-    if (!args || strlen(args) == 0) {
-        send_to_client(cl->sock, "[SYS] Использование: /broadcast <текст сообщения>\n");
-        return;
-    }
-
-    char buf[BUF_SIZE];
-    sprintf(buf, "[BROADCAST] Клиент #%d: %s\n", cl->id, args);
-
-    // Рассылка всем подключённым клиентам, включая отправителя
-    EnterCriticalSection(&cs);
-    for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (clients[i] && clients[i]->active) {
-            send_to_client(clients[i]->sock, buf);
-        }
-    }
-    LeaveCriticalSection(&cs);
-
-    printf("[BROADCAST] Клиент #%d: %s\n", cl->id, args);
-
-    // Фиксация в логе
-    char from[32];
-    sprintf(from, "Клиент #%d (broadcast)", cl->id);
-    log_message(from, args);
-}
-
 /* Обработка команды /list - вывод списка файлов в репозитории */
 void handle_list(ClientInfo *cl)
 {
@@ -607,9 +589,6 @@ DWORD WINAPI client_handler(LPVOID arg)
         }
         else if (strcmp(buf, "/history") == 0) {
             handle_history(cl);
-        }
-        else if (strncmp(buf, "/broadcast ", 11) == 0) {
-            handle_broadcast(cl, buf + 11);
         }
         else if (strcmp(buf, "/list") == 0) {
             handle_list(cl);
