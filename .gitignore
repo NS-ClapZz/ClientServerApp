@@ -1,0 +1,32 @@
+# Файлы сборки Visual Studio
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.log
+*.tlog
+*.idb
+*.ipch
+*.lastbuildstate
+*.recipe
+*.iobj
+*.ipdb
+
+# Папки сборки
+Debug/
+Release/
+x64/
+x86/
+.vs/
+ipch/
+
+# Файлы пользовательских настроек
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Рабочие файлы приложения
+chat_log.txt
+server_files/
+client_files/
